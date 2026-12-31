@@ -50,15 +50,32 @@ class VariablePupil(Pupil):
         self.mask = data == 1
 
         # Modify self.mask to support symmetry at __init__, rather than
-        # checking every time in self.update(x)
+        # checking every time in self.update(x).
+        #
+        # prysm grids place the optical axis at index N // 2 (for both even
+        # and odd N), so the mirror axis is that pixel, not the array midpoint
+        # (N - 1) / 2.  Index k pairs with 2 * (N // 2) - k.  The axis
+        # row/column maps onto itself and is kept in the optimizable region.
+        #
+        # For even N the first row/column (coordinate -N/2 * dx) has no
+        # partner on the grid.  A circular pupil of diameter N * dx touches
+        # it with anti-aliased rim pixels, which would make the frozen part
+        # of the pupil asymmetric and the symmetric problem differ from the
+        # full one.  Those pixels are zeroed and excluded from the mask.
         self.symmetry = symmetry
-        if self.symmetry == "mirror":
-            self.mask[:,self.mask.shape[0] // 2:] = 0
-        elif self.symmetry == "quadrant":
-            half = self.mask.shape[0] // 2
-            self.mask[half:, :] = 0
-            self.mask[:, half:] = 0
-        
+        if self.symmetry is not None:
+            data = data.copy()
+            mirrored_axes = (1,) if self.symmetry == "mirror" else (0, 1)
+            for axis in mirrored_axes:
+                N = self.mask.shape[axis]
+                cut = [slice(None), slice(None)]
+                cut[axis] = slice(N // 2 + 1, N)
+                self.mask[tuple(cut)] = False
+                if N % 2 == 0:
+                    cut[axis] = 0
+                    self.mask[tuple(cut)] = False
+                    data[tuple(cut)] = 0
+
         self._mask_idx = np.flatnonzero(self.mask.ravel())
         self._n_params = int(self._mask_idx.size)
 
@@ -96,17 +113,60 @@ class VariablePupil(Pupil):
             self.data[self.mask] = x
 
         # apply symmetry conditions: copy the active half/quadrant's values
-        # into the zeroed-out mirror region (reversed slices are views, so
-        # this allocates no extra arrays -- only the destination is written).
+        # into the mirror region about the optical axis (index N // 2).
         if self.symmetry == "mirror":
-            half = self.mask.shape[0] // 2
-            self.data[:, half:] = self.data[:, :half][:, ::-1]
+            self._mirror(self.data, axis=1)
         elif self.symmetry == "quadrant":
-            half = self.mask.shape[0] // 2
-            top_left = self.data[:half, :half]
-            self.data[:half, half:] = top_left[:, ::-1]
-            self.data[half:, :half] = top_left[::-1, :]
-            self.data[half:, half:] = top_left[::-1, ::-1]
+            self._mirror(self.data, axis=1)
+            self._mirror(self.data, axis=0)
+
+    @staticmethod
+    def _mirror_slices(N):
+        """Source/destination slices for mirroring about index ``N // 2``.
+
+        Destination indices ``c+1 .. N-1`` take the values of source indices
+        ``c-1 .. 2c-N+1`` (reversed), with ``c = N // 2``.
+        """
+        c = N // 2
+        lo = 2 * c - N + 1  # 1 for even N, 0 for odd N
+        return slice(lo, c), slice(c + 1, N)
+
+    @classmethod
+    def _mirror(cls, arr, axis):
+        """In place: copy ``arr`` from below the axis pixel to above it."""
+        src, dst = cls._mirror_slices(arr.shape[axis])
+        if axis == 0:
+            arr[dst, :] = arr[src, :][::-1, :]
+        else:
+            arr[:, dst] = arr[:, src][:, ::-1]
+
+    @classmethod
+    def _fold(cls, arr, axis):
+        """In place: add the mirror region of ``arr`` onto its source pixels.
+
+        This is the transpose of :meth:`_mirror`.
+        """
+        src, dst = cls._mirror_slices(arr.shape[axis])
+        if axis == 0:
+            arr[src, :] += arr[dst, :][::-1, :]
+        else:
+            arr[:, src] += arr[:, dst][:, ::-1]
+
+    def fold(self, arr):
+        """Reduce a full-pupil sensitivity map to the parameter vector.
+
+        Given ``arr = dJ/d(pupil.data)`` (any dtype, shape of ``self.data``),
+        return ``dJ/dx`` for the parameters ``x`` of :meth:`update`.  With
+        symmetry each parameter drives several pupil pixels, so their
+        contributions are summed (chain rule).  Without symmetry this is
+        ``arr[self.mask]``.
+        """
+        if self.symmetry is not None:
+            arr = arr.copy()
+            self._fold(arr, axis=1)
+            if self.symmetry == "quadrant":
+                self._fold(arr, axis=0)
+        return arr.ravel()[self._mask_idx]
 
     # ------------------------------------------------------------------
     # Classmethods — thin wrappers that add the *mode* parameter
@@ -323,7 +383,12 @@ class ThroughputOptimizer:
 
         # simply sum the values in the pupil
         f = -1 * np.sum(self.coro.pupil.data) * self.alpha
-        g = -1 * self.coro.pupil.data[self.coro.pupil.mask == 1] * self.alpha
+        pupil = self.coro.pupil
+        if hasattr(pupil, "fold"):
+            # count every mirrored copy a parameter drives
+            g = -1 * pupil.fold(pupil.data) * self.alpha
+        else:
+            g = -1 * pupil.data[pupil.mask == 1] * self.alpha
 
         return f, g
 
@@ -553,12 +618,15 @@ class CoronagraphOptimizer:
             ``d(pupil.data)/dφ = i exp(iφ)`` and
             ``dJ/dφ = 2 Im(adj · conj(pupil.data))``.
         """
-        adj = self.coro.adjoint_at_entrance_pupil[elem.mask]
+        adj = self.coro.adjoint_at_entrance_pupil
         if elem.mode == "phase":
-            field = elem.data[elem.mask]
-            return 2 * np.imag(adj * field.conj())
+            sens = 2 * np.imag(adj * elem.data.conj())
         else:
-            return 2 * np.real(adj)
+            sens = 2 * np.real(adj)
+        # fold sums the contributions of mirrored copies under symmetry.
+        if hasattr(elem, "fold"):
+            return elem.fold(sens)
+        return sens[elem.mask]
 
     def _total_cost(self, x):
         """Forward-only cost evaluation used by the finite-difference helper.
@@ -1076,8 +1144,11 @@ class AugmentedLagrangian:
                     E_dh, norm, contrast, positive
                 )
                 self.coro.reverse(Ebar, wvl, include_fpm=self.include_fpm)
-                adj = self.coro.adjoint_at_entrance_pupil.ravel()[self._pupil_idx]
-                g += 2 * np.real(adj)
+                sens = 2 * np.real(self.coro.adjoint_at_entrance_pupil)
+                if hasattr(self.pupil, "fold"):
+                    g += self.pupil.fold(sens)
+                else:
+                    g += sens.ravel()[self._pupil_idx]
 
         return f, g
 
