@@ -666,6 +666,17 @@ class CoronagraphOptimizer:
         return g
 
 
+class ProgressiveRefinement:
+    """Seeding optimizations with progressively larger array sizes
+    """
+    def __init__(
+        self,
+        solver: prysm.x.optym.optimizer,
+        array_sizes: tuple | list,
+    ):
+        self.problem = problem
+        self.array_sizes = array_sizes
+
 class AugmentedLagrangian:
     """Augmented-Lagrangian optimizer for amplitude-apodized Lyot coronagraphs.
 

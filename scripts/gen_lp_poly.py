@@ -17,7 +17,7 @@ vertically:
     subject to  |Re E_dh(lambda_i)| <= s_i,  |Im E_dh(lambda_i)| <= s_i   for all i
                 0 <= x <= 1
 
-which is 4 * n_darkhole * n_wavelengths rows.  ``dygdug.optimizers.linprog``
+which is 4 * n_darkhole * n_wavelengths rows.  ``dygdug.optimizers.linprog_interior``
 needs no changes; only the assembly below does.
 
 Cost scaling
@@ -270,10 +270,10 @@ print(f"LP: {A_ub.shape[0]} rows x {A_ub.shape[1]} cols ({A_ub.nbytes/1e6:.0f} M
 # ---------------------------------------------------------------------------
 # Solve
 # ---------------------------------------------------------------------------
-from dygdug.optimizers import linprog
+from dygdug.optimizers import linprog_interior
 
 t0 = perf_counter()
-res = linprog(-np.ones(n), A_ub=A_ub, b_ub=b_ub, verbose=True, max_iter=500)
+res = linprog_interior(-np.ones(n), A_ub=A_ub, b_ub=b_ub, verbose=True, max_iter=500)
 print(f"solve: {perf_counter()-t0:.0f} s, status {res.status}, {res.message}")
 assert res.status == 0, "infeasible: this contrast is unreachable over this band"
 

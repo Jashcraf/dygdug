@@ -118,7 +118,7 @@ print(f"pixel field quantum: max {quantum.max():.1e}, median {np.median(quantum)
 print(f"s / max quantum: {s_req / quantum.max():.1f}  (want >~ 3)")
 
 
-from dygdug.optimizers import linprog
+from dygdug.optimizers import linprog_interior
 
 rn = 1 / np.sqrt(norm)
 M, boff = A * rn, b * rn
@@ -127,7 +127,7 @@ b_ub = s_req + np.concatenate([-boff.real, boff.real, -boff.imag, boff.imag])
 print(f"LP: {A_ub.shape[0]} rows x {A_ub.shape[1]} cols ({A_ub.nbytes/1e6:.0f} MB)")
 
 t0 = perf_counter()
-res = linprog(-np.ones(n), A_ub=A_ub, b_ub=b_ub)
+res = linprog_interior(-np.ones(n), A_ub=A_ub, b_ub=b_ub)
 print(f"solve: {perf_counter()-t0:.0f} s, status {res.status}, {res.message}")
 assert res.status == 0, "infeasible: this contrast is unreachable for this geometry"
 

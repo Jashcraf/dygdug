@@ -1,4 +1,4 @@
-"""Unit tests for dygdug.optimizers.linprog (dense Mehrotra IPM).
+"""Unit tests for dygdug.optimizers.linprog_interior (dense Mehrotra IPM).
 
 CPU-only and fast; each case cross-checks against scipy's HiGHS.
 """
@@ -7,7 +7,7 @@ import numpy as truenp
 import pytest
 import scipy.optimize
 
-from dygdug.optimizers import linprog
+from dygdug.optimizers import linprog_interior
 
 
 def _random_feasible_lp(rng, m, n):
@@ -31,7 +31,7 @@ def test_matches_highs_on_random_lps(seed, m, n):
     c, A, b = _random_feasible_lp(rng, m, n)
     ref = _reference(c, A, b)
 
-    res = linprog(c, A, b, tol=1e-9)
+    res = linprog_interior(c, A, b, tol=1e-9)
     assert res.status == 0, res.message
     # Same optimum...
     assert res.fun == pytest.approx(ref.fun, rel=1e-6, abs=1e-8)
@@ -50,7 +50,7 @@ def test_throughput_style_objective_with_redundant_rows():
     b = truenp.concatenate([b, b[:10]])
     ref = _reference(c, A, b)
 
-    res = linprog(c, A, b, tol=1e-9)
+    res = linprog_interior(c, A, b, tol=1e-9)
     assert res.status == 0, res.message
     assert res.fun == pytest.approx(ref.fun, rel=1e-6)
     assert res.primal_residual <= 1e-7
@@ -69,7 +69,7 @@ def test_custom_bounds_and_warm_start():
         c, A_ub=A, b_ub=b, bounds=truenp.column_stack([l, u]), method="highs"
     )
 
-    res = linprog(c, A, b, lower_bounds=l, upper_bounds=u, x0=x_feas, tol=1e-9)
+    res = linprog_interior(c, A, b, lower_bounds=l, upper_bounds=u, x0=x_feas, tol=1e-9)
     assert res.status == 0
     assert res.fun == pytest.approx(ref.fun, rel=1e-6)
     assert bool(truenp.all(res.x >= l - 1e-8))
@@ -81,23 +81,23 @@ def test_infeasible_problem_is_flagged():
     A = truenp.zeros((1, 4))
     A[0, 0] = 1.0
     b = truenp.array([-1.0])
-    res = linprog(truenp.ones(4), A, b, max_iter=60)
+    res = linprog_interior(truenp.ones(4), A, b, max_iter=60)
     assert res.status != 0
     assert res.primal_residual > 1e-3
 
 
 def test_input_validation():
     with pytest.raises(ValueError):
-        linprog(truenp.ones(3), truenp.ones((2, 4)), truenp.ones(2))
+        linprog_interior(truenp.ones(3), truenp.ones((2, 4)), truenp.ones(2))
     with pytest.raises(ValueError):
-        linprog(
+        linprog_interior(
             truenp.ones(3),
             truenp.ones((2, 3)),
             truenp.ones(2),
             lower_bounds=truenp.inf,
         )
     with pytest.raises(ValueError):
-        linprog(
+        linprog_interior(
             truenp.ones(3),
             truenp.ones((2, 3)),
             truenp.ones(2),
@@ -138,7 +138,7 @@ def test_field_box_apodizer_lp_matches_highs():
     c = -truenp.ones(n)
 
     ref = scipy.optimize.linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=(0, 1), method="highs")
-    res = linprog(c, A_ub, b_ub, tol=1e-8)
+    res = linprog_interior(c, A_ub, b_ub, tol=1e-8)
 
     assert res.status == 0, res.message
     # Same throughput to 5 significant figures, and strictly feasible:
